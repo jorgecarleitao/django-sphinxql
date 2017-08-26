@@ -12,7 +12,8 @@ from ..types import DateTime, Date
 from .configurations import IndexerConfiguration, \
     SearchdConfiguration, \
     SourceConfiguration, \
-    IndexConfiguration
+    IndexConfiguration, \
+    ConnectionConfiguration
 from . import constants
 
 
@@ -53,20 +54,23 @@ DEFAULT_SOURCE_PARAMS = {'sql_host': 'localhost',
 DEFAULT_SEARCHD_PARAMS = {'listen': '9306:mysql41',
                           }
 
+DEFAULT_CONNECTION_PARAMS = {'port': '9306',
+                             'host': 'localhost'}
+
 DEFAULT_INDEX_PARAMS = {'type': 'plain'}
 
 
 def _pymysql_mogrify(cursor, query, args=None):
-        """
-        This is a copy of the code that is executed in PyMySQL Cursor.execute
-        function, but only builds the string; it does not execute it.
-        """
-        conn = cursor._get_db()
+    """
+    This is a copy of the code that is executed in PyMySQL Cursor.execute
+    function, but only builds the string; it does not execute it.
+    """
+    conn = cursor._get_db()
 
-        if args is not None:
-            query = query % cursor._escape_args(args, conn)
+    if args is not None:
+        query = query % cursor._escape_args(args, conn)
 
-        return query
+    return query
 
 
 def _generate_sql(query, vendor):
@@ -75,7 +79,7 @@ def _generate_sql(query, vendor):
 
     vendor can only be 'pgsql' or 'mysql'.
     """
-    assert(vendor in ('mysql', 'pgsql'))
+    assert (vendor in ('mysql', 'pgsql'))
 
     db = query.db
     compiler = query.query.get_compiler(using=db)
@@ -95,7 +99,7 @@ def _build_query(index, query, vendor):
     """
     Returns a SQL query built according to the fields we want to index.
     """
-    assert(vendor in ('mysql', 'pgsql'))
+    assert (vendor in ('mysql', 'pgsql'))
 
     def special_annotate(query, dict_values):
         """
@@ -166,13 +170,16 @@ class Configurator(object):
 
     Uses the settings dictionary ``INDEXES``.
     """
+
     def __init__(self):
         if not hasattr(settings, 'INDEXES'):
             raise ImproperlyConfigured('Django-SphinxQL requires '
                                        'settings.INDEXES')
 
-        sphinx_path = settings.INDEXES.get('sphinx_path')
-        self.sphinx_file = os.path.join(sphinx_path, 'sphinx.conf')
+        self.sphinx_path = settings.INDEXES.get('sphinx_path')
+        self.sphinx_file = os.path.join(self.sphinx_path, 'sphinx.conf')
+        self.sphinx_bin_path = settings.INDEXES.get('sphinx_bin_path')
+        self.index_path = settings.INDEXES.get('path')
 
         # registered indexes
         self._registered_indexes = []
@@ -185,6 +192,9 @@ class Configurator(object):
         # configured indexer and searchd
         self.indexer_conf = None
         self.searchd_conf = None
+        self.connection_conf = None
+
+        self._configured = False
 
     def register(self, index):
         """
@@ -284,6 +294,41 @@ class Configurator(object):
 
         return SearchdConfiguration(searchd_params)
 
+    def _configure_connection(self, test=False):
+        connection_params = self._get_default_values()
+        if not test:
+            connection_params.update(settings.INDEXES.get('connection_params', {}))
+        if connection_params.get('port') is None:
+            connection_params['port'] = self._determine_port_from_listen()
+        if connection_params.get('host') is None:
+            connection_params['host'] = self._determine_host_from_listen()
+        return ConnectionConfiguration(connection_params)
+
+    def _get_default_values(self):
+        connection_params = OrderedDict()
+        default_params = DEFAULT_CONNECTION_PARAMS.copy()
+        for k in default_params.keys():
+            default_params[k] = None
+        connection_params.update(default_params)
+        return connection_params
+
+    def _determine_port_from_listen(self):
+        listen = self.searchd_conf.params.get('listen', DEFAULT_CONNECTION_PARAMS['port'])
+        if ':' in listen:
+            listen = listen.split(':')
+            listen = listen[-2] if listen[-1] == 'mysql41' else listen[-1]
+        return listen
+
+    def _determine_host_from_listen(self):
+        listen = self.searchd_conf.params.get('listen', DEFAULT_CONNECTION_PARAMS['host'])
+        if ':' in listen:
+            listen = listen.split(':')
+            if len(listen) == 2 and listen[1] == 'mysql41':
+                listen = DEFAULT_CONNECTION_PARAMS['host']
+            else:
+                listen = listen[0]
+        return listen
+
     @staticmethod
     def _configure_indexer():
         indexer_params = OrderedDict()
@@ -291,18 +336,22 @@ class Configurator(object):
         indexer_params.update(settings.INDEXES.get('indexer_params', {}))
         return IndexerConfiguration(indexer_params)
 
-    def configure(self):
+    def configure(self, force=False, test=False):
         """
         Configures the registered indexes.
 
         This method must be called before `output`.
         """
+        if self._configured and not force:
+            return
         if not hasattr(settings, 'INDEXES'):
             raise ImproperlyConfigured('Django-SphinxQL requires '
                                        'settings.INDEXES')
 
+        self._configured = True
         self.indexer_conf = self._configure_indexer()
         self.searchd_conf = self._configure_searchd()
+        self.connection_conf = self._configure_connection(test=test)
         self.sources_confs.clear()
         self.indexes_confs.clear()
         self.indexes.clear()
@@ -334,6 +383,8 @@ class Configurator(object):
         # output indexer and searchd
         string_blocks.append(self.indexer_conf.format_output())
         string_blocks.append(self.searchd_conf.format_output())
+
+        os.makedirs(os.path.dirname(self.sphinx_file), exist_ok=True)
 
         with open(self.sphinx_file, 'w') as conf_file:
             conf_file.write('\n'.join(string_blocks))

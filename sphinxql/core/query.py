@@ -1,7 +1,7 @@
 from collections import OrderedDict
 from copy import deepcopy
 
-from ..configuration.connection import Connection, DEFAULT_LIMIT_COUNT
+from ..configuration.connection import Connection
 from ..exceptions import NotSupportedError
 from .base import CompilableSQL, All
 from .columns import IdColumn, Column
@@ -14,13 +14,14 @@ class Query(CompilableSQL):
     """
     A SphinxQL Query.
     """
+
     def __init__(self, connection=None):
         self._statements = {
             'select': SelectStatement(),
             'from': FromStatement(),
             'where': None,
             'order_by': OrderByStatement(),
-            'limit': None   # `None` or (offset, count)
+            'limit': None  # `None` or (offset, count)
         }
         self.low_mark, self.high_mark = 0, None
 
@@ -31,8 +32,6 @@ class Query(CompilableSQL):
     def __iter__(self):
         """
         If limits are defined, returns an iterator over all results.
-        else, iterates over all results using LIMIT in chunks of
-        DEFAULT_LIMIT_COUNT.
         """
         return self._connection.iterator(self.as_sql(), self.get_params())
 
@@ -115,7 +114,6 @@ class Query(CompilableSQL):
 
 
 class SelectStatement(CompilableSQL):
-
     def __init__(self):
         self._expressions = []
         self._alias = []  # list of alias (string) or None if no alias for expression
@@ -164,7 +162,6 @@ class SelectStatement(CompilableSQL):
 
 
 class FromStatement(CompilableSQL):
-
     def __init__(self):
         self._indexes = OrderedDict()  # index_name: index
 
@@ -183,6 +180,11 @@ class FromStatement(CompilableSQL):
                 first = False
             else:
                 separator = ', '
+
+            index = self._indexes[index_name]
+            if hasattr(index, 'Meta'):
+                if hasattr(index.Meta, 'db_table'):
+                    index_name = index.Meta.db_table
 
             sql += separator + '%s' % index_name
 
