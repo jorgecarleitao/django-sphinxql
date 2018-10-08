@@ -1,7 +1,9 @@
+from django.db import connections
+
 from sphinxql.manager import IndexManager
 from sphinxql import indexes, fields
 
-from .models import Document
+from .models import Document, CharPrimaryKeyDocument
 
 
 class Manager(IndexManager):
@@ -24,3 +26,23 @@ class DocumentIndex(indexes.Index):
 
     class Meta:
         model = Document
+
+vendor = connections['default'].vendor
+if vendor == 'postgresql':
+    sql_query = '''SELECT ('x' || id)::BIT(32)::INT AS id, id AS uid, "text" FROM queryset_charprimarykeydocument'''
+elif vendor == 'mysql':
+    sql_query = '''SELECT CONV(id, 16, 10) AS id, id AS uid, `text` FROM queryset_charprimarykeydocument'''
+
+
+class CharPrimaryKeyDocumentIndex(indexes.Index):
+    uid = fields.String(model_attr='id')
+    text = fields.Text(model_attr='text')
+
+    class Meta:
+        model = CharPrimaryKeyDocument
+        source_params = {
+            'sql_query': sql_query
+        }
+
+    def get_pk(self):
+        return self.uid
